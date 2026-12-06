@@ -1,19 +1,27 @@
 
-name: Extract ZIP to Repository Root
+name: Extract ZIP
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '*.zip'
 
 permissions:
   contents: write
 
 jobs:
-  extract:
+  unzip:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
 
       - name: Extract ZIP
         run: |
@@ -22,68 +30,52 @@ jobs:
           import pathlib
           import shutil
 
-          zips = list(pathlib.Path(".").glob("*.zip"))
+          files = list(pathlib.Path('.').glob('*.zip'))
 
-          if not zips:
-              raise SystemExit("Tidak ada file ZIP di root repository!")
+          if not files:
+              raise Exception('ZIP tidak ditemukan!')
 
-          if len(zips) > 1:
-              raise SystemExit("Hanya boleh ada satu file ZIP!")
+          for archive in files:
+              with zipfile.ZipFile(archive) as z:
+                  entries = [n for n in z.namelist() if n.strip('/')]
 
-          archive = zips[0]
+                  first = [n.split('/')[0] for n in entries]
+                  strip = bool(entries) and len(set(first)) == 1 and all('/' in n for n in entries)
+                  wrapper = first[0] if strip else None
 
-          with zipfile.ZipFile(archive, "r") as z:
-              entries = [n for n in z.namelist() if n.strip("/")]
+                  for name in entries:
+                      parts = pathlib.PurePosixPath(name).parts
 
-              # Deteksi folder pembungkus
-              first_parts = [n.split("/")[0] for n in entries]
-              strip_root = (
-                  len(set(first_parts)) == 1
-                  and all("/" in n for n in entries)
-              )
+                      if not parts or '..' in parts or name.startswith('/'):
+                          raise Exception('Path ZIP tidak aman')
 
-              root = first_parts[0] if strip_root else None
+                      if strip:
+                          if parts[0] != wrapper:
+                              raise Exception('Folder ZIP tidak valid')
+                          parts = parts[1:]
 
-              for name in entries:
-                  parts = pathlib.PurePosixPath(name).parts
+                      if not parts:
+                          continue
 
-                  if not parts or ".." in parts or name.startswith("/"):
-                      raise ValueError(f"Path tidak aman: {name}")
+                      target = pathlib.Path(*parts)
+                      if name.endswith('/'):
+                          target.mkdir(parents=True, exist_ok=True)
+                      else:
+                          target.parent.mkdir(parents=True, exist_ok=True)
+                          with z.open(name) as src, target.open('wb') as dst:
+                              shutil.copyfileobj(src, dst)
 
-                  if strip_root:
-                      if parts[0] != root:
-                          raise ValueError(f"Path tidak valid: {name}")
-                      parts = parts[1:]
+              archive.unlink()
 
-                  if not parts:
-                      continue
-
-                  destination = pathlib.Path(".").joinpath(*parts)
-                  destination.parent.mkdir(parents=True, exist_ok=True)
-
-                  if name.endswith("/"):
-                      destination.mkdir(parents=True, exist_ok=True)
-                      continue
-
-                  with z.open(name) as source:
-                      with destination.open("wb") as target:
-                          shutil.copyfileobj(source, target)
-
-          archive.unlink()
-          print("ZIP berhasil diekstrak ke root repository!")
+          print('Berhasil mengekstrak ZIP!')
           PY
 
-      - name: Commit Changes
+      - name: Commit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
           git add -A
-
-          if ! git diff --cached --quiet; then
-            git commit -m "Extract ZIP contents to repository root"
+          git diff --cached --quiet || (
+            git commit -m "Extract ZIP files"
             git push
-          else
-            echo "Tidak ada perubahan."
-          fi
-          
+          )
