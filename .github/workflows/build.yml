@@ -1,38 +1,89 @@
-name: Build Zenime APK
+
+name: Extract ZIP to Repository Root
+
 on:
   workflow_dispatch:
-  push:
-    branches: [ main, master ]
-    paths:
-      - '**.kt'
-      - '**.kts'
-      - 'app/src/**'
-      - '.github/workflows/build.yml'
+
 permissions:
-  contents: read
+  contents: write
+
 jobs:
-  build:
+  extract:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-      - name: Install Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-          cache-disabled: true
-      - name: Build debug APK
-        run: gradle :app:assembleDebug
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Zenime-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+
+      - name: Extract ZIP
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          import pathlib
+          import shutil
+
+          zips = list(pathlib.Path(".").glob("*.zip"))
+
+          if not zips:
+              raise SystemExit("Tidak ada file ZIP di root repository!")
+
+          if len(zips) > 1:
+              raise SystemExit("Hanya boleh ada satu file ZIP!")
+
+          archive = zips[0]
+
+          with zipfile.ZipFile(archive, "r") as z:
+              entries = [n for n in z.namelist() if n.strip("/")]
+
+              # Deteksi folder pembungkus
+              first_parts = [n.split("/")[0] for n in entries]
+              strip_root = (
+                  len(set(first_parts)) == 1
+                  and all("/" in n for n in entries)
+              )
+
+              root = first_parts[0] if strip_root else None
+
+              for name in entries:
+                  parts = pathlib.PurePosixPath(name).parts
+
+                  if not parts or ".." in parts or name.startswith("/"):
+                      raise ValueError(f"Path tidak aman: {name}")
+
+                  if strip_root:
+                      if parts[0] != root:
+                          raise ValueError(f"Path tidak valid: {name}")
+                      parts = parts[1:]
+
+                  if not parts:
+                      continue
+
+                  destination = pathlib.Path(".").joinpath(*parts)
+                  destination.parent.mkdir(parents=True, exist_ok=True)
+
+                  if name.endswith("/"):
+                      destination.mkdir(parents=True, exist_ok=True)
+                      continue
+
+                  with z.open(name) as source:
+                      with destination.open("wb") as target:
+                          shutil.copyfileobj(source, target)
+
+          archive.unlink()
+          print("ZIP berhasil diekstrak ke root repository!")
+          PY
+
+      - name: Commit Changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Extract ZIP contents to repository root"
+            git push
+          else
+            echo "Tidak ada perubahan."
+          fi
+          
